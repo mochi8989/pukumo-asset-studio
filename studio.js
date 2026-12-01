@@ -10,7 +10,7 @@ const section=document.createElement('section');section.className='panel studio'
 <h3>商品情報</h3><div class="fields">
 <label>商品ID<input id="product-id" readonly placeholder="生成時に発行"></label><label>商品名<input id="product-name" maxlength="80" placeholder="star_pattern"></label>
 <label>カテゴリ<input id="category"></label><label>pCloud保存先<input id="cloud" placeholder="保存先を手動入力"></label>
-<label>検査モード<select id="inspection-mode"><option value="strict">端ピクセル一致のみ販売（合格）</option><option value="exempt">通常イラスト（検査対象外）</option></select></label>
+<label>検査モード<select id="inspection-mode"><option value="strict">上のチェック結果を使用（OK・要確認）</option><option value="exempt">通常イラスト（検査対象外）</option></select></label>
 <label>開始連番<input id="sequence" type="number" min="1" max="999999" value="1"></label><label>連番桁数<input id="digits" type="number" min="1" max="8" value="2"></label>
 <label>正規化<select id="normalize"><option value="safe">NFKC・空白と禁止文字を置換（日本語保持）</option><option value="lower">上記＋英字を小文字にする</option></select></label></div>
 <button id="new-product">別の商品として作成</button><p id="current-product" class="muted">同じ商品IDで再生成すると商品情報を更新します。</p>
@@ -62,14 +62,14 @@ function toBlob(c){return new Promise((resolve,reject)=>c.toBlob(b=>b?resolve(b)
 async function loadImage(blob){const url=URL.createObjectURL(blob),img=new Image();try{await new Promise((res,rej)=>{img.onload=res;img.onerror=()=>rej(Error('画像を読み込めません'));img.src=url;});return img;}finally{URL.revokeObjectURL(url);}}
 function transparent(image){const c=document.createElement('canvas'),ctx=c.getContext('2d',{willReadFrequently:true});c.width=image.naturalWidth;c.height=Math.min(64,image.naturalHeight);try{for(let y=0;y<image.naturalHeight;y+=64){const h=Math.min(64,image.naturalHeight-y);ctx.clearRect(0,0,c.width,c.height);ctx.drawImage(image,0,y,c.width,h,0,0,c.width,h);const d=ctx.getImageData(0,0,c.width,h).data;for(let i=3;i<d.length;i+=4)if(d[i]<255)return true;}return false;}finally{c.width=c.height=1;}}
 function stamp(canvas,img,s){const ctx=canvas.getContext('2d'),w=Number(s['wm-width']),h=w*img.naturalHeight/img.naturalWidth,gap=Number(s['wm-gap']),angle=Number(s['wm-angle'])*Math.PI/180;ctx.save();ctx.globalAlpha=Number(s['wm-opacity'])/100;ctx.translate(canvas.width/2,canvas.height/2);ctx.rotate(angle);if(s['wm-repeat']==='no'){ctx.drawImage(img,-w/2,-h/2,w,h);}else{const extent=Math.ceil(Math.hypot(canvas.width,canvas.height)/2);if((2*extent/(w+gap)+2)*(2*extent/(h+gap)+2)>50000)throw Error('透かしが密すぎます。表示幅・間隔を広げてください。');for(let y=-extent-h;y<extent+h;y+=h+gap)for(let x=-extent-w;x<extent+w;x+=w+gap)ctx.drawImage(img,x,y,w,h);}ctx.restore();}
-function compactAnalysis(result){return Object.fromEntries(Object.entries(result).map(([axis,r])=>[axis,{pass:r.pass,count:r.count,length:r.length,maxDifference:r.maxDifference,differences:Array.from(r.differences)}]));}
+function compactAnalysis(result){return Object.fromEntries(Object.entries(result).filter(([axis])=>axis!=='options').map(([axis,r])=>[axis,{pass:r.pass,count:r.count,length:r.length,maxDifference:r.maxDifference,differences:Array.from(r.differences)}]));}
 async function checkPNG(blob,size){const image=await loadImage(blob);try{if(image.naturalWidth!==size||image.naturalHeight!==size)throw Error('生成画像の寸法が不正です');}finally{image.src='';}}
 function checkCancelled(run){if(cancelled||checker.snapshot().run!==run)throw Error('生成を中止しました。入力画像が変更された場合は再生成してください。');}
 const tick=()=>new Promise(r=>setTimeout(r,0));
 async function generate(){
  if(busy)return;resetOutputs();$('generation-progress').value=0;const snap=checker.snapshot();if(snap.busy)throw Error('画像の検査が完了するまでお待ちください。');if(!$('product-name').value.trim())throw Error('商品名を入力してください。');validateSettings();
  if(!$('readme').value.trim())throw Error('README未登録：共通設定に本文を登録してください。販売用ZIPは生成しません。');
- const exempt=$('inspection-mode').value==='exempt',rows=snap.rows.filter(r=>r.status==='good'||(exempt&&r.status==='diff'));
+ const exempt=$('inspection-mode').value==='exempt',rows=snap.rows.filter(r=>r.status==='good'||r.status==='review'||(exempt&&r.status==='diff'));
  if(!rows.length)throw Error('販売対象の画像が0枚です。ZIPは生成しません。');
  busy=true;cancelled=false;resetOutputs();msg('生成の準備をしています…');$('generation-progress').value=0;$('studio-fields').disabled=true;$('cancel-generation').disabled=false; // fieldset disabled is overridden below by moving cancel outside
  section.append($('cancel-generation'));const issues=[],inspections=[],management=[];let canvas,wm;
@@ -90,20 +90,20 @@ async function generate(){
    checkCancelled(snap.run);msg(`画像を生成中 ${i+1} / ${items.length}`);$('generation-progress').value=Math.round(i/items.length*70);await tick();
    const item=items[i],image=await checker.decode(item.blob,snap.run);
    try{
-    const analysis=checker.analyze(image);if(!exempt&&(!analysis.horizontal.pass||!analysis.vertical.pass))throw Error('再検査で不一致：'+item.row.name);
+    const analysis=checker.analyze(image);if(!exempt&&checker.verdict(analysis)==='要確認')report('警告',item.row.name+'：要確認。3×3・拡大表示でつなぎ目を確認してください。');if(!exempt&&checker.verdict(analysis)==='NG')throw Error('再検査で不一致：'+item.row.name);
     const info=checker.info(new Uint8Array(await item.blob.arrayBuffer())),hasAlpha=transparent(image),dimensions=image.naturalWidth+'×'+image.naturalHeight;
     if(firstSize&&firstSize!==dimensions)report('警告',item.name+'：色違い画像で寸法が異なります（'+dimensions+'）');firstSize=firstSize||dimensions;
     if(image.naturalWidth<size||image.naturalHeight<size)report('警告',item.name+'：見本出力時に拡大される場合があります');
-    inspections.push({source:item.row.name,file:item.name,status:exempt?'exempt':'passed',width:image.naturalWidth,height:image.naturalHeight,bytes:item.blob.size,type:info.type,transparent:hasAlpha,edges:compactAnalysis(analysis)});
+    inspections.push({source:item.row.name,file:item.name,status:exempt?'exempt':'passed',width:image.naturalWidth,height:image.naturalHeight,bytes:item.blob.size,type:info.type,transparent:hasAlpha,verdict:checker.verdict(analysis),checkOptions:analysis.options,edges:compactAnalysis(analysis)});
     drawCover(ctx,image,rects[i],Number(s['crop-x'])/100,Number(s['crop-y'])/100);
     if(wm.active){const sample=newCanvas(size);try{drawCover(sample.getContext('2d'),image,{x:0,y:0,w:size,h:size},Number(s['crop-x'])/100,Number(s['crop-y'])/100);wm.draw(sample);const blob=await toBlob(sample);await checkPNG(blob,size);management.push({name:'watermarked/'+item.name.replace(/\.[^.]+$/,'.png'),blob});}finally{sample.width=sample.height=1;}}
-    report('正常',item.name+'：'+dimensions+' / '+info.type+' / '+(hasAlpha?'透過あり':'透過なし')+' / '+(exempt?'検査対象外':'合格'));
+    report('正常',item.name+'：'+dimensions+' / '+info.type+' / '+(hasAlpha?'透過あり':'透過なし')+' / '+(exempt?'検査対象外':checker.verdict(analysis)));
    }finally{image.src='';}
   }
   checkCancelled(snap.run);const preview=await toBlob(canvas);await checkPNG(preview,size);management.unshift({name:'preview.png',blob:preview});
   if(wm.active){wm.draw(canvas);const blob=await toBlob(canvas);await checkPNG(blob,size);management.push({name:'preview_watermarked.png',blob});}
   const area=size*size/items.length;if(rects.some(r=>Math.abs(r.w*r.h-area)>0.01))throw Error('紹介画像の面積が不均等です');report('正常',`紹介画像 ${size}×${size}px・全${items.length}領域の均等面積を確認（画素境界は丸め）`);
-  const product={...old,id:currentId,name,created:old?.created||C.today(),category:$('category').value,cloud:$('cloud').value,colors:items.map(i=>i.color),zipName:base+'.zip',status:old?.status||'未登録',saleDate:old?.saleDate||'',saleStatus:old?.saleStatus||'',booth:old?.booth||'',etsy:old?.etsy||'',updated:new Date().toISOString(),inspectionMode:exempt?'exempt':'strict'};
+  const product={...old,id:currentId,name,created:old?.created||C.today(),category:$('category').value,cloud:$('cloud').value,colors:items.map(i=>i.color),zipName:base+'.zip',status:old?.status||'未登録',saleDate:old?.saleDate||'',saleStatus:old?.saleStatus||'',booth:old?.booth||'',etsy:old?.etsy||'',updated:new Date().toISOString(),inspectionMode:exempt?'exempt':checker.options().mode,inspectionTolerance:checker.options().tolerance};
   const sale=items.map(i=>({name:i.name,blob:i.blob}));sale.push({name:'README.txt',blob:new Blob([s.readme],{type:'text/plain;charset=utf-8'})});
   // Sale allowlist is constructed only from untouched source blobs and README.
   $('generation-progress').value=78;msg('ZIPを生成し、全ファイルの内容・CRCを再検証しています…');await tick();
